@@ -5,9 +5,11 @@
 
 import packageJson from '../package.json'
 import fs from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
 import logger from './logger'
 import config from 'config'
-import download from 'download'
+import { ProxyAgent } from 'proxy-agent'
 import crypto from 'node:crypto'
 import clarinet from 'clarinet'
 import type { Challenge } from '@juice-shop/data/types'
@@ -19,6 +21,7 @@ export { default as isDocker } from './is-docker'
 export { default as isWindows } from './is-windows'
 
 const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+const proxyAgent = new ProxyAgent()
 
 export const queryResultToJson = <T>(
   data: T,
@@ -31,25 +34,19 @@ export const queryResultToJson = <T>(
 }
 
 export const isUrl = (url: string) => {
-  return startsWith(url, 'http')
+  return url.startsWith('http')
 }
 
-export const startsWith = (str: string, prefix: string) => str ? str.indexOf(prefix) === 0 : false
-
-export const endsWith = (str?: string, suffix?: string) => (str && suffix) ? str.includes(suffix, str.length - suffix.length) : false
-
-export const contains = (str: string, element: string) => str ? str.includes(element) : false
-
 export const containsEscaped = function (str: string, element: string) {
-  return contains(str, element.replace(/"/g, '\\"'))
+  return str ? str.includes(element.replace(/"/g, '\\"')) : false
 }
 
 export const containsOrEscaped = function (str: string, element: string) {
-  return contains(str, element) || containsEscaped(str, element)
+  return (str ? str.includes(element) : false) || containsEscaped(str, element)
 }
 
 export const unquote = function (str: string) {
-  if (str && startsWith(str, '"') && endsWith(str, '"')) {
+  if (str && str.startsWith('"') && str.endsWith('"')) {
     return str.substring(1, str.length - 1)
   } else {
     return str
@@ -105,18 +102,61 @@ export const toISO8601 = (date: Date) => {
 
 export const extractFilename = (url: string) => {
   let file = decodeURIComponent(url.substring(url.lastIndexOf('/') + 1))
-  if (contains(file, '?')) {
+  if (file ? file.includes('?') : false) {
     file = file.substring(0, file.indexOf('?'))
   }
   return file
 }
 
-export const downloadToFile = async (url: string, dest: string) => {
+interface DownloadOptions {
+  agent?: http.Agent
+}
+
+const download = async (url: string, options: DownloadOptions, redirectsLeft = 10): Promise<Buffer> => {
+  return await new Promise((resolve, reject) => {
+    const client = url.startsWith('https:') ? https : http
+    client.get(url, { agent: options.agent }, (res) => {
+      const status = res.statusCode ?? 0
+      if (status >= 300 && status < 400 && res.headers.location) {
+        res.resume()
+        if (redirectsLeft > 0) {
+          download(new URL(res.headers.location, url).toString(), options, redirectsLeft - 1).then(resolve, reject)
+        } else {
+          reject(new Error('Too many redirects'))
+        }
+      } else if (status < 200 || status >= 300) {
+        res.resume()
+        reject(new Error(`Response code ${status}`))
+      } else {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () => resolve(Buffer.concat(chunks)))
+        res.on('error', reject)
+      }
+    }).on('error', reject)
+  })
+}
+
+export const replaceInFile = (file: string, regex: string | RegExp, replacement: string) => {
+  const content = fs.readFileSync(file, 'utf8')
+  const replaced = content.replace(new RegExp(regex, 'gm'), replacement)
+  if (replaced !== content) {
+    fs.writeFileSync(file, replaced)
+  }
+}
+
+export const downloadToFile = async (
+  url: string,
+  dest: string,
+  downloadData: (url: string, options: DownloadOptions) => Promise<Buffer> = download
+) => {
   try {
-    const data = await download(url)
+    const data = await downloadData(url, { agent: proxyAgent })
     fs.writeFileSync(dest, data)
+    return true
   } catch (err) {
     logger.warn('Failed to download ' + url + ' (' + getErrorMessage(err) + ')')
+    return false
   }
 }
 
@@ -198,7 +238,7 @@ export const parseJsonCustom = (jsonString: string) => {
 }
 
 export const toSimpleIpAddress = (ipv6: string) => {
-  if (startsWith(ipv6, '::ffff:')) {
+  if (ipv6?.startsWith('::ffff:')) {
     return ipv6.substr(7)
   } else if (ipv6 === '::1') {
     return '127.0.0.1'
@@ -220,6 +260,29 @@ export const matchesSystemIniFile = (text: string) => {
 export const matchesEtcPasswdFile = (text: string) => {
   const match = text.match(/(\w*:\w*:\d*:\d*:\w*:.*)|(Note that this file is consulted directly)/gi)
   return match !== null && match.length >= 1
+}
+
+export function diceCoefficient (s1: string, s2: string, n = 2): number {
+  if (s1 === s2) return 1
+  if (s1.length < n || s2.length < n) return 0
+
+  const nGrams1 = new Map<string, number>()
+  for (let i = 0; i <= s1.length - n; i++) {
+    const nGram = s1.substring(i, i + n)
+    nGrams1.set(nGram, (nGrams1.get(nGram) ?? 0) + 1)
+  }
+
+  let intersectionSize = 0
+  for (let i = 0; i <= s2.length - n; i++) {
+    const nGram = s2.substring(i, i + n)
+    const count = nGrams1.get(nGram) ?? 0
+    if (count > 0) {
+      nGrams1.set(nGram, count - 1)
+      intersectionSize++
+    }
+  }
+
+  return (2.0 * intersectionSize) / (s1.length + s2.length - 2 * (n - 1))
 }
 
 /**

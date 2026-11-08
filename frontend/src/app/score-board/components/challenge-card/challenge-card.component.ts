@@ -1,15 +1,16 @@
-import { Component, input, viewChild, inject, effect } from '@angular/core'
+import { Component, input, viewChild, inject, effect, ChangeDetectionStrategy } from '@angular/core'
 import { EnrichedChallenge } from '../../types/EnrichedChallenge'
-import { Config } from 'src/app/Services/configuration.service'
+import { Config } from '../../../../app/Services/configuration.service'
 import { TranslateModule } from '@ngx-translate/core'
 import { MatIconModule } from '@angular/material/icon'
 import { MatTooltip } from '@angular/material/tooltip'
 import { RouterLink } from '@angular/router'
 import { NgClass } from '@angular/common'
 import { DifficultyStarsComponent } from '../difficulty-stars/difficulty-stars.component'
-import { SnackBarHelperService } from 'src/app/Services/snack-bar-helper.service'
+import { SnackBarHelperService } from '../../../../app/Services/snack-bar-helper.service'
 
 @Component({
+  changeDetection: ChangeDetectionStrategy.Eager,
   selector: 'challenge-card',
   templateUrl: './challenge-card.component.html',
   styleUrls: ['./challenge-card.component.scss'],
@@ -25,6 +26,8 @@ export class ChallengeCardComponent {
   readonly applicationConfiguration = input.required<Config>()
   readonly lastUnlockedChallengeKey = input<string | null>(null)
   readonly challengeId = input<string>()
+  readonly highlightTutorial = input<boolean>(false)
+  readonly highlightCodingChallenge = input<boolean>(false)
 
   readonly hintTooltip = viewChild<MatTooltip>('hintTooltip')
 

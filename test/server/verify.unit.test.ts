@@ -22,8 +22,8 @@ void describe('verify', () => {
   let err: any
 
   beforeEach(() => {
-    req = { body: {}, headers: {}, header: mock.fn(() => undefined) }
-    res = { json: mock.fn() }
+    req = { body: {}, headers: {}, header: mock.fn(() => undefined), app: { locals: {} }, query: {} }
+    res = { json: mock.fn(), status: mock.fn(() => res), send: mock.fn() }
     next = mock.fn()
     save = () => ({
       then () { }
@@ -141,6 +141,33 @@ void describe('verify', () => {
       verify.accessControlChallenges()(req, res, next)
 
       assert.equal(challenges.accessLogDisclosureChallenge.solved, true)
+    })
+
+    void it('"misplacedIacFiles" is solved when a Terraform .tf file under /infrastructure is requested', () => {
+      challenges.misplacedIacFiles = { solved: false, save } as unknown as Challenge
+      req.url = 'http://juice-sh.op/infrastructure/terraform/main.tf'
+
+      verify.accessControlChallenges()(req, res, next)
+
+      assert.equal(challenges.misplacedIacFiles.solved, true)
+    })
+
+    void it('"misplacedIacFiles" is solved when a Dockerfile under /infrastructure is requested', () => {
+      challenges.misplacedIacFiles = { solved: false, save } as unknown as Challenge
+      req.url = 'http://juice-sh.op/infrastructure/Dockerfile'
+
+      verify.accessControlChallenges()(req, res, next)
+
+      assert.equal(challenges.misplacedIacFiles.solved, true)
+    })
+
+    void it('"misplacedIacFiles" is solved when a docker-compose.yml under /infrastructure is requested', () => {
+      challenges.misplacedIacFiles = { solved: false, save } as unknown as Challenge
+      req.url = 'http://juice-sh.op/infrastructure/docker-compose.yml'
+
+      verify.accessControlChallenges()(req, res, next)
+
+      assert.equal(challenges.misplacedIacFiles.solved, true)
     })
   })
 
@@ -301,32 +328,35 @@ void describe('verify', () => {
 
       assert.equal(challenges.jwtForgedChallenge.solved, false)
     })
-  })
 
-  void describe('diceCoefficient', () => {
-    void it('should return 1 for identical strings', () => {
-      assert.equal(verify.diceCoefficient('abc', 'abc'), 1)
+    void it('"iacLeakedKeyChallenge" is solved when RS256-signed token has email cloud-admin@juice-sh.op in the payload', () => {
+      challenges.iacLeakedKeyChallenge = { solved: false, save } as unknown as Challenge
+      const token = security.authorize({ data: { email: 'cloud-admin@juice-sh.op' } })
+      req.headers = { authorization: `Bearer ${token}` }
+
+      verify.jwtChallenges()(req, res, next)
+
+      assert.equal(challenges.iacLeakedKeyChallenge.solved, true)
     })
 
-    void it('should return 1 for identical strings even if they are short', () => {
-      assert.equal(verify.diceCoefficient('a', 'a'), 1)
+    void it('"iacLeakedKeyChallenge" is solved when RS256-signed token has string "cloud-admin@" in the payload', () => {
+      challenges.iacLeakedKeyChallenge = { solved: false, save } as unknown as Challenge
+      const token = security.authorize({ data: { email: 'cloud-admin@' } })
+      req.headers = { authorization: `Bearer ${token}` }
+
+      verify.jwtChallenges()(req, res, next)
+
+      assert.equal(challenges.iacLeakedKeyChallenge.solved, true)
     })
 
-    void it('should return 0 for different strings if at least one is less than 2 characters', () => {
-      assert.equal(verify.diceCoefficient('a', 'b'), 0)
-      assert.equal(verify.diceCoefficient('a', 'abc'), 0)
-    })
+    void it('"iacLeakedKeyChallenge" is not solved when token has wrong email', () => {
+      challenges.iacLeakedKeyChallenge = { solved: false, save } as unknown as Challenge
+      const token = security.authorize({ data: { email: 'admin@juice-sh.op' } })
+      req.headers = { authorization: `Bearer ${token}` }
 
-    void it('should return 0 for completely different strings', () => {
-      assert.equal(verify.diceCoefficient('abc', 'def'), 0)
-    })
+      verify.jwtChallenges()(req, res, next)
 
-    void it('should return correct coefficient for partially overlapping strings', () => {
-      // 'night' bigrams: ni, ig, gh, ht
-      // 'nacht' bigrams: na, ac, ch, ht
-      // intersection: ht (1)
-      // score: 2 * 1 / (5 + 5 - 2) = 0.25
-      assert.equal(verify.diceCoefficient('night', 'nacht'), 0.25)
+      assert.equal(challenges.iacLeakedKeyChallenge.solved, false)
     })
   })
 
@@ -341,6 +371,72 @@ void describe('verify', () => {
       const s1 = 'This is a test'
       const s2 = 'Something completely different'
       assert.ok(!verify.checkSystemPromptSimilarity(s1, s2, 0.9))
+    })
+  })
+
+  void describe('captchaBypassChallenge', () => {
+    beforeEach(() => {
+      challenges.captchaBypassChallenge = { solved: false, save } as unknown as Challenge
+      req.app.locals = {
+        captchaReqId: 10,
+        captchaBypassReqTimes: {
+          0: new Date().getTime() - 1000
+        }
+      }
+    })
+
+    void it('is solved when 10 requests occur within 20 seconds', () => {
+      verify.captchaBypassChallenge()(req, res, next)
+
+      assert.equal(challenges.captchaBypassChallenge.solved, true)
+      assert.equal(next.mock.calls.length, 1)
+    })
+
+    void it('is not solved when time between 10 requests exceeds 20 seconds', () => {
+      req.app.locals.captchaBypassReqTimes[0] = new Date().getTime() - 30000
+
+      verify.captchaBypassChallenge()(req, res, next)
+
+      assert.equal(challenges.captchaBypassChallenge.solved, false)
+      assert.equal(next.mock.calls.length, 1)
+    })
+  })
+
+  void describe('serverSideChallenges', () => {
+    beforeEach(() => {
+      challenges.sstiChallenge = { solved: false, save } as unknown as Challenge
+      challenges.ssrfChallenge = { solved: false, save } as unknown as Challenge
+      req.app.locals = {}
+    })
+
+    void it('solves sstiChallenge when key matches and abused_ssti_bug is set', () => {
+      req.query.key = 'tRy_H4rd3r_n0thIng_iS_Imp0ssibl3'
+      req.app.locals.abused_ssti_bug = true
+
+      verify.serverSideChallenges()(req, res, next)
+
+      assert.equal(challenges.sstiChallenge.solved, true)
+      assert.equal(res.status.mock.calls[0].arguments[0], 204)
+    })
+
+    void it('solves ssrfChallenge when key matches and abused_ssrf_bug is set', () => {
+      req.query.key = 'tRy_H4rd3r_n0thIng_iS_Imp0ssibl3'
+      req.app.locals.abused_ssrf_bug = true
+
+      verify.serverSideChallenges()(req, res, next)
+
+      assert.equal(challenges.ssrfChallenge.solved, true)
+      assert.equal(res.status.mock.calls[0].arguments[0], 204)
+    })
+
+    void it('calls next when key is missing or invalid', () => {
+      req.query.key = 'wrong_key'
+
+      verify.serverSideChallenges()(req, res, next)
+
+      assert.equal(challenges.sstiChallenge.solved, false)
+      assert.equal(challenges.ssrfChallenge.solved, false)
+      assert.equal(next.mock.calls.length, 1)
     })
   })
 })
